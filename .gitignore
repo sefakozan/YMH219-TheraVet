@@ -1,0 +1,22 @@
+## Visual Studio & .NET GitIgnore
+.vs/
+[Bb]in/
+[Oo]bj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# DevExpress
+DevExpress.Licenses.*
+licenses.licx
+
+# Database
+*.db
+*.db-shm
+*.db-wal
+
+# Secrets & Environment
+appsettings.Development.json
+*.local.json
+.env
