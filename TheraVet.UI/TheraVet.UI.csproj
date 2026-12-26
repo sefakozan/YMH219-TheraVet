@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <RootNamespace>TheraVet.UI</RootNamespace>
+    <AssemblyTitle>TheraVet - Veteriner &amp; Evcil Hayvan Sağlık/Aşı Takip Sistemi</AssemblyTitle>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- DevExpress 26.1 WinForms Bileşenleri -->
+    <PackageReference Include="DevExpress.Win" Version="26.1.*" />
+    <PackageReference Include="DevExpress.Win.BonusSkins" Version="26.1.*" />
+    <PackageReference Include="DevExpress.Win.Charts" Version="26.1.*" />
+    <PackageReference Include="DevExpress.Win.Design" Version="26.1.*" Condition="'$(Configuration)' == 'Debug'" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="8.0.8">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TheraVet.Core\TheraVet.Core.csproj" />
+    <ProjectReference Include="..\TheraVet.Business\TheraVet.Business.csproj" />
+  </ItemGroup>
+</Project>
