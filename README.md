@@ -10,6 +10,7 @@
 > **Geliştirme Ortamı:** Visual Studio 2026 & C# Windows Forms  
 > **Arayüz Bileşenleri:** DevExpress WinForms v26.1 (`RibbonForm`, `XtraTabbedMdiManager`, `GridControl`, `ChartControl`, `XtraTabControl`, `LookUpEdit`, WXI Modern Tema)  
 > **Veritabanı:** SQLite & Entity Framework Core 8  
+> **Proje Dokümantasyonu (PDF):** [TheraVet_Proje_Raporu.pdf](./TheraVet_Proje_Raporu.pdf)  
 
 ---
 
@@ -80,7 +81,7 @@ erDiagram
 
 1. Depoyu klonlayın:
    ```bash
-   git clone https://github.com/KULLANICI_ADINIZ/TheraVet.git
+   git clone https://github.com/sefakozan/YMH219-TheraVet.git
    ```
 2. **Visual Studio 2022 / 2026** üzerinde `TheraVet.sln` çözüm dosyasını açın (DevExpress WinForms v26.1 bileşen paketi kurulu olmalıdır).
 3. NuGet paketlerinin geri yüklenmesini bekleyin (`dotnet restore`) ve `TheraVet.UI` projesini **Başlangıç Projesi (Startup Project)** olarak çalıştırın (`F5`).
