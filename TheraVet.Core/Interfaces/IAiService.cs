@@ -2,6 +2,8 @@ using System.Threading.Tasks;
 
 namespace TheraVet.Core.Interfaces
 {
+    public sealed record AiAdviceResult(string Text, string? GeminiModel, string? LocalReason);
+
     /// <summary>
     /// Yapay Zeka Entegrasyon Arayüzü (Google Gemini API + Akıllı Klinik Kural Motoru)
     /// </summary>
@@ -9,7 +11,7 @@ namespace TheraVet.Core.Interfaces
     {
         bool IsLiveApiConfigured { get; }
 
-        Task<string> GenerateClinicalAdviceAsync(
+        Task<AiAdviceResult> GenerateClinicalAdviceAsync(
             string petName,
             string petSpecies,
             string breed,
@@ -19,7 +21,7 @@ namespace TheraVet.Core.Interfaces
             string symptomsOrNotes,
             string vaccinationHistorySummary = "");
 
-        Task<string> GenerateVaccineScheduleAdviceAsync(
+        Task<AiAdviceResult> GenerateVaccineScheduleAdviceAsync(
             string petName,
             string petSpecies,
             string breed,

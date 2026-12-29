@@ -8,6 +8,7 @@ using DevExpress.XtraEditors;
 using DevExpress.XtraEditors.Controls;
 using TheraVet.Business.Services;
 using TheraVet.Core.Entities;
+using TheraVet.Core.Interfaces;
 using TheraVet.Core.Enums;
 using TheraVet.UI.Helpers;
 
@@ -32,7 +33,7 @@ namespace TheraVet.UI.Forms
         private SpinEdit _spinAgeMonths = null!;
         private SpinEdit _spinWeight = null!;
         private MemoEdit _memoSymptoms = null!;
-        private MemoEdit _memoResult = null!;
+        private RichTextBox _memoResult = null!;
         private LabelControl _lblEngineBadge = null!;
         private SimpleButton _btnClinicalAdvice = null!;
         private SimpleButton _btnVaccineAdvice = null!;
@@ -96,7 +97,6 @@ namespace TheraVet.UI.Forms
             _txtApiKey = new TextEdit { Dock = DockStyle.Fill };
             _txtApiKey.Properties.PasswordChar = '•';
             _txtApiKey.Properties.NullValuePrompt = "Opsiyonel • Boşsa yerleşik klinik motoru çalışır";
-            _txtApiKey.EditValueChanged += (_, _) => UpdateEngineBadge();
 
             _txtPetName = new TextEdit { Dock = DockStyle.Fill, Text = "Pasha" };
 
@@ -165,7 +165,7 @@ namespace TheraVet.UI.Forms
             {
                 if (!string.IsNullOrWhiteSpace(_memoResult.Text))
                 {
-                    Clipboard.SetText(_memoResult.Text);
+                    Clipboard.SetText(_memoResult.Text.TrimEnd('\r', '\n').ReplaceLineEndings(Environment.NewLine));
                     XtraMessageBox.Show("AI klinik raporu panoya kopyalandı.", "Bilgi", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
             };
@@ -203,7 +203,7 @@ namespace TheraVet.UI.Forms
 
             _lblEngineBadge = new LabelControl
             {
-                Text = "● Mod: Akıllı Klinik Kural Motoru (Çevrimdışı Hazır)",
+                Text = "Henüz rapor üretilmedi",
                 Dock = DockStyle.Fill,
                 AutoSizeMode = LabelAutoSizeMode.None
             };
@@ -214,19 +214,17 @@ namespace TheraVet.UI.Forms
             rightHeader.Controls.Add(lblResultTitle, 0, 0);
             rightHeader.Controls.Add(_lblEngineBadge, 1, 0);
 
-            _memoResult = new MemoEdit
+            _memoResult = new RichTextBox
             {
                 Dock = DockStyle.Fill,
+                ReadOnly = true,
+                DetectUrls = false,
+                BorderStyle = BorderStyle.None,
+                BackColor = Color.White,
+                ForeColor = UiTheme.TextPrimary,
+                Font = new Font("Segoe UI", 11F),
                 Text = "Sol panelden kayıtlı bir hastayı seçebilir veya semptom bilgilerini girerek 'AI Klinik Ön Değerlendirme' ya da 'AI Aşı Takvimi Analizi' butonuna tıklayabilirsiniz."
             };
-            _memoResult.Properties.ReadOnly = true;
-            _memoResult.Properties.Appearance.Font = new Font("Consolas", 10F);
-            _memoResult.Properties.Appearance.BackColor = Color.FromArgb(248, 250, 252);
-            _memoResult.Properties.Appearance.ForeColor = UiTheme.TextPrimary;
-            _memoResult.Properties.Appearance.Options.UseFont = true;
-            _memoResult.Properties.Appearance.Options.UseBackColor = true;
-            _memoResult.Properties.Appearance.Options.UseForeColor = true;
-
             rightCard.Controls.Add(_memoResult);
             rightCard.Controls.Add(rightHeader);
 
@@ -234,7 +232,6 @@ namespace TheraVet.UI.Forms
             root.Controls.Add(rightCard, 1, 0);
             this.Controls.Add(root);
 
-            UpdateEngineBadge();
         }
 
         private static void AddFull(TableLayoutPanel panel, ref int row, Control control, SizeType type, float height = 0)
@@ -253,21 +250,6 @@ namespace TheraVet.UI.Forms
             panel.Controls.Add(left, 0, row);
             panel.Controls.Add(right, 1, row);
             row++;
-        }
-
-        private void UpdateEngineBadge()
-        {
-            var svc = new GeminiAiService(_txtApiKey.Text);
-            if (svc.IsLiveApiConfigured)
-            {
-                _lblEngineBadge.Text = "● Mod: Google Gemini REST API (Canlı Bulut AI)";
-                _lblEngineBadge.Appearance.ForeColor = UiTheme.AccentViolet;
-            }
-            else
-            {
-                _lblEngineBadge.Text = "● Mod: Akıllı Klinik Kural Motoru (Fail-Safe Aktif)";
-                _lblEngineBadge.Appearance.ForeColor = UiTheme.PrimaryTeal;
-            }
         }
 
         private async Task LoadPatientsAsync()
@@ -373,20 +355,32 @@ namespace TheraVet.UI.Forms
             });
         }
 
-        private async Task ExecuteAiCallAsync(Func<GeminiAiService, Task<string>> action)
+        private async Task ExecuteAiCallAsync(Func<GeminiAiService, Task<AiAdviceResult>> action)
         {
             _btnClinicalAdvice.Enabled = false;
             _btnVaccineAdvice.Enabled = false;
             Cursor = Cursors.WaitCursor;
+            _lblEngineBadge.Text = "Hazırlanıyor…";
+            _lblEngineBadge.Appearance.ForeColor = UiTheme.TextPrimary;
             _memoResult.Text = "TheraVet AI vaka verilerini ve klinik protokolleri analiz ediyor, lütfen bekleyiniz...";
 
             try
             {
                 var aiService = new GeminiAiService(_txtApiKey.Text);
-                _memoResult.Text = await action(aiService);
+                var result = await action(aiService);
+                bool live = result.GeminiModel != null;
+                _lblEngineBadge.Text = live ? "Kaynak: Google Gemini" : "Kaynak: Yerel motor";
+                _lblEngineBadge.Appearance.ForeColor = live ? UiTheme.AccentViolet : UiTheme.PrimaryTeal;
+                var source = live
+                    ? $"Kaynak: Google Gemini ({result.GeminiModel})"
+                    : $"Kaynak: Yerel klinik kural motoru\r\nNeden: {result.LocalReason}";
+                _memoResult.Rtf = ReportFormatter.ToRtf(source, result.Text);
+                _memoResult.Select(0, 0);
+                _memoResult.ScrollToCaret();
             }
             catch (Exception ex)
             {
+                _lblEngineBadge.Text = "Rapor üretilemedi";
                 _memoResult.Text = $"Analiz sırasında hata oluştu:\r\n{ex.Message}";
             }
             finally

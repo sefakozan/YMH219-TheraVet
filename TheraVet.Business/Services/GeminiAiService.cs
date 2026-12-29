@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
+using System.Linq;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -17,14 +19,19 @@ namespace TheraVet.Business.Services
     {
         private static readonly HttpClient SharedHttpClient = new()
         {
-            Timeout = TimeSpan.FromSeconds(18)
+            Timeout = TimeSpan.FromSeconds(60)
         };
 
         private readonly string? _apiKey;
 
-        public GeminiAiService(string? apiKey = null)
+        private readonly HttpClient _httpClient;
+
+        public GeminiAiService(string? apiKey = null) : this(apiKey, SharedHttpClient) { }
+
+        internal GeminiAiService(string? apiKey, HttpClient httpClient)
         {
             _apiKey = ResolveApiKey(apiKey);
+            _httpClient = httpClient;
         }
 
         public bool IsLiveApiConfigured => !string.IsNullOrWhiteSpace(_apiKey);
@@ -60,7 +67,7 @@ namespace TheraVet.Business.Services
             return null;
         }
 
-        public async Task<string> GenerateClinicalAdviceAsync(
+        public async Task<AiAdviceResult> GenerateClinicalAdviceAsync(
             string petName,
             string petSpecies,
             string breed,
@@ -70,6 +77,7 @@ namespace TheraVet.Business.Services
             string symptomsOrNotes,
             string vaccinationHistorySummary = "")
         {
+            var reason = "API anahtarı girilmediği için Gemini çağrılmadı.";
             if (IsLiveApiConfigured)
             {
                 var prompt = $@"Sen deneyimli bir veteriner hekim klinik karar destek asistanısın. Aşağıdaki hasta için Türkçe, yapılandırılmış ve profesyonel bir ön değerlendirme hazırla:
@@ -86,22 +94,24 @@ Lütfen yanıtını şu 4 net başlık altında maddeler halinde yaz:
 3. Aşı & Koruyucu Hekimlik Kontrolü
 4. Hasta Sahibine Evde Bakım ve Beslenme Planı ({dailyCalories:N1} kcal/gün baz alınarak)";
 
-                var liveResult = await TryCallGeminiAsync(prompt);
-                if (!string.IsNullOrWhiteSpace(liveResult))
+                var (liveResult, failure) = await TryCallGeminiAsync(prompt);
+                if (liveResult != null)
                     return liveResult;
+                reason = failure;
             }
 
             await Task.Delay(250);
-            return BuildOfflineClinicalAdvice(petName, petSpecies, breed, ageDisplay, weight, dailyCalories, symptomsOrNotes, vaccinationHistorySummary);
+            return new AiAdviceResult(BuildOfflineClinicalAdvice(petName, petSpecies, breed, ageDisplay, weight, dailyCalories, symptomsOrNotes, vaccinationHistorySummary), null, reason);
         }
 
-        public async Task<string> GenerateVaccineScheduleAdviceAsync(
+        public async Task<AiAdviceResult> GenerateVaccineScheduleAdviceAsync(
             string petName,
             string petSpecies,
             string breed,
             int ageMonths,
             string existingVaccinesSummary = "")
         {
+            var reason = "API anahtarı girilmediği için Gemini çağrılmadı.";
             if (IsLiveApiConfigured)
             {
                 var prompt = $@"Sen uzman bir veteriner koruyucu hekimlik danışmanısın. Aşağıdaki hasta için kişiselleştirilmiş Türkçe aşı ve parazit takvimi analizi oluştur:
@@ -115,18 +125,103 @@ Lütfen yanıtını şu 3 başlık altında maddeler halinde oluştur:
 2. Önümüzdeki 12 Ay İçin Önerilen Aşı ve Parazit Takvimi
 3. Aşı Uygulaması Öncesi ve Sonrası Dikkat Edilecek Klinik Kurallar";
 
-                var liveResult = await TryCallGeminiAsync(prompt);
-                if (!string.IsNullOrWhiteSpace(liveResult))
+                var (liveResult, failure) = await TryCallGeminiAsync(prompt);
+                if (liveResult != null)
                     return liveResult;
+                reason = failure;
             }
 
             await Task.Delay(200);
-            return BuildOfflineVaccineAdvice(petName, petSpecies, breed, ageMonths, existingVaccinesSummary);
+            return new AiAdviceResult(BuildOfflineVaccineAdvice(petName, petSpecies, breed, ageMonths, existingVaccinesSummary), null, reason);
         }
 
-        private async Task<string?> TryCallGeminiAsync(string prompt)
+        private const string ApiBase = "https://generativelanguage.googleapis.com/v1beta/";
+
+        private static string DescribeApiError(int status, string json)
         {
-            string[] models = { "gemini-2.5-flash", "gemini-2.0-flash" };
+            var detail = status switch
+            {
+                400 when json.Contains("\"API_KEY_INVALID\"", StringComparison.Ordinal) => "API anahtarı geçersiz.",
+                400 => "İstek geçersiz bulundu.",
+                401 => "Kimlik doğrulama başarısız.",
+                403 => "Projenin veya anahtarın erişim izni yok.",
+                404 => "Model veya API uç noktası bulunamadı.",
+                429 => "Kota veya istek sınırı aşıldı.",
+                >= 500 => "Gemini hizmetinde sunucu hatası.",
+                _ => "Gemini isteği reddetti."
+            };
+            return $"HTTP {status} — {detail}";
+        }
+
+        private async Task<(List<string> Models, string Error)> ListTextModelsAsync()
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            var tokens = new HashSet<string>(StringComparer.Ordinal);
+            string? token = null;
+            do
+            {
+                var url = ApiBase + "models?pageSize=100";
+                if (!string.IsNullOrEmpty(token))
+                    url += "&pageToken=" + Uri.EscapeDataString(token);
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.Add("x-goog-api-key", _apiKey);
+                using var response = await _httpClient.SendAsync(request);
+                var json = await response.Content.ReadAsStringAsync();
+                if (!response.IsSuccessStatusCode)
+                    return (new(), DescribeApiError((int)response.StatusCode, json));
+
+                using var doc = JsonDocument.Parse(json);
+                var root = doc.RootElement;
+                if (root.TryGetProperty("models", out var models))
+                {
+                    foreach (var entry in models.EnumerateArray())
+                    {
+                        if (!entry.TryGetProperty("supportedGenerationMethods", out var methods) ||
+                            !methods.EnumerateArray().Any(m => m.GetString() == "generateContent"))
+                            continue;
+                        var name = entry.GetProperty("name").GetString();
+                        if (name == null || !name.StartsWith("models/gemini-", StringComparison.Ordinal))
+                            continue;
+                        var id = name.Substring("models/".Length);
+                        if (IsReportModel(id))
+                            names.Add(id);
+                    }
+                }
+
+                token = root.TryGetProperty("nextPageToken", out var next) ? next.GetString() : null;
+                if (!string.IsNullOrEmpty(token) && !tokens.Add(token))
+                    return (new(), "Model listesi yinelenen sayfa belirteci döndürdü.");
+            } while (!string.IsNullOrEmpty(token));
+
+            // Prefer stable Flash models for text reports; preserve Google's order within each tier.
+            var ordered = names.OrderBy(n => n.Contains("preview") || n.Contains("-exp"))
+                .ThenByDescending(n => n.Contains("flash"))
+                .ThenByDescending(n => n.Contains("lite")).ToList();
+            return (ordered, ordered.Count == 0 ? "generateContent destekleyen bir Gemini metin modeli listelenmedi." : "");
+        }
+
+        private static bool IsReportModel(string id)
+        {
+            string[] specializations = { "image", "audio", "tts", "robotics", "computer-use", "embedding", "deep-research", "live", "video" };
+            return !specializations.Any(id.Contains);
+        }
+
+        private async Task<(AiAdviceResult? Result, string Failure)> TryCallGeminiAsync(string prompt)
+        {
+            List<string> models;
+            try
+            {
+                var discovery = await ListTextModelsAsync();
+                if (discovery.Error.Length != 0)
+                    return (null, "Model listesi: " + discovery.Error);
+                models = discovery.Models;
+            }
+            catch (OperationCanceledException) { return (null, "Model listesi isteği zaman aşımına uğradı."); }
+            catch (HttpRequestException) { return (null, "Gemini model listesine ağ üzerinden ulaşılamadı."); }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
+            {
+                return (null, "Model listesi yanıtı veya istek başlığı geçersiz.");
+            }
 
             var requestBody = new
             {
@@ -141,35 +236,63 @@ Lütfen yanıtını şu 3 başlık altında maddeler halinde oluştur:
 
             var payload = JsonSerializer.Serialize(requestBody);
 
-            foreach (var model in models)
+            var failures = new List<string>();
+            foreach (var model in models.Take(3))
             {
+                string reason;
                 try
                 {
-                    using var content = new StringContent(payload, Encoding.UTF8, "application/json");
-                    var url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={_apiKey}";
-                    using var response = await SharedHttpClient.PostAsync(url, content);
-                    if (!response.IsSuccessStatusCode)
-                        continue;
-
+                    var url = ApiBase + $"models/{Uri.EscapeDataString(model)}:generateContent";
+                    using var request = new HttpRequestMessage(HttpMethod.Post, url);
+                    request.Headers.Add("x-goog-api-key", _apiKey);
+                    request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+                    using var response = await _httpClient.SendAsync(request);
                     var json = await response.Content.ReadAsStringAsync();
-                    using var doc = JsonDocument.Parse(json);
-                    var text = doc.RootElement
-                        .GetProperty("candidates")[0]
-                        .GetProperty("content")
-                        .GetProperty("parts")[0]
-                        .GetProperty("text")
-                        .GetString();
-
-                    if (!string.IsNullOrWhiteSpace(text))
-                        return $"[Google Gemini AI ({model}) Canlı Klinik Raporu]\r\n\r\n{text.Trim()}";
+                    if (response.IsSuccessStatusCode)
+                    {
+                        using var doc = JsonDocument.Parse(json);
+                        var root = doc.RootElement;
+                        if (root.TryGetProperty("candidates", out var candidates) &&
+                            candidates.ValueKind == JsonValueKind.Array && candidates.GetArrayLength() > 0 &&
+                            candidates[0].TryGetProperty("content", out var content) &&
+                            content.TryGetProperty("parts", out var parts) && parts.ValueKind == JsonValueKind.Array)
+                        {
+                            var text = string.Join("\n", parts.EnumerateArray()
+                                .Where(p => !p.TryGetProperty("thought", out var thought) || thought.ValueKind != JsonValueKind.True)
+                                .Where(p => p.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
+                                .Select(p => p.GetProperty("text").GetString())).Trim();
+                            if (text.Length > 0)
+                                return (new AiAdviceResult(text, model, null), "");
+                        }
+                        reason = root.TryGetProperty("promptFeedback", out var feedback) &&
+                            feedback.TryGetProperty("blockReason", out _)
+                            ? "İstek Gemini filtresi tarafından engellendi."
+                            : "Gemini kullanılabilir bir yanıt metni döndürmedi.";
+                    }
+                    else
+                    {
+                        var status = (int)response.StatusCode;
+                        reason = DescribeApiError(status, json);
+                        if (status is 400 or 401)
+                            return (null, $"{model}: {reason}");
+                    }
                 }
-                catch
+                catch (OperationCanceledException)
                 {
-                    // Sonraki modele veya çevrimdışı kural motoruna geç
+                    reason = "İstek zaman aşımına uğradı.";
                 }
+                catch (HttpRequestException)
+                {
+                    reason = "Gemini ile ağ bağlantısı kurulamadı veya bağlantı kesildi.";
+                }
+                catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
+                {
+                    reason = "Gemini yanıt biçimi veya istek başlığı geçersiz.";
+                }
+                failures.Add($"{model}: {reason}");
             }
 
-            return null;
+            return (null, string.Join(Environment.NewLine, failures));
         }
 
         private static string BuildOfflineClinicalAdvice(
